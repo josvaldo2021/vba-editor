@@ -1413,6 +1413,67 @@ class VBAEditor:
               f"componentes {n_antes} -> {n_antes + 1}).")
         return codigo
 
+    def remover_aba(self, aba, forcar=False):
+        """Apaga uma planilha (pelo nome da aba ou CodeName).
+
+        Existe pelo mesmo motivo do adicionar_aba: backup, lock e o resto do
+        abrir(). Recusa (antes de mexer no arquivo):
+        - a unica aba da pasta, ou a estrutura protegida;
+        - aba cujo modulo de documento tem codigo (alem de Option Explicit);
+        - aba citada pelo NOME entre aspas no codigo de qualquer componente,
+          fora de comentario e sem caixa -- Worksheets("X") viraria erro 9 so
+          ao rodar;
+        - aba com conteudo (UsedRange com valor/formula) ou com formas, a menos
+          que `forcar=True`.
+        """
+        ws = self._planilha(aba)
+        nome, codigo = ws.Name, ws.CodeName
+        if self.wb.Worksheets.Count <= 1:
+            raise ValueError(f"'{nome}' e a unica planilha da pasta: nao da para remover.")
+        if self.wb.ProtectStructure:
+            raise ValueError("A estrutura da pasta esta protegida: nao da para remover aba.")
+        cm = self._achar(codigo).CodeModule
+        corpo = [l.strip() for l in (cm.Lines(1, cm.CountOfLines).splitlines()
+                                     if cm.CountOfLines else [])]
+        corpo = [l for l in corpo if l and not l.lower().startswith("option ")
+                 and not l.startswith("'")]
+        if corpo:
+            raise ValueError(f"A aba '{nome}' ({codigo}) tem codigo no modulo: "
+                             f"remova o codigo antes ({len(corpo)} linha(s)).")
+        alvo = '"' + nome.lower() + '"'
+        citacoes = []
+        comps = self._componentes
+        for i in range(1, comps.Count + 1):
+            c = comps.Item(i)
+            m = c.CodeModule
+            if m.CountOfLines == 0:
+                continue
+            for n, linha in enumerate(m.Lines(1, m.CountOfLines).splitlines(), 1):
+                s = linha.strip()
+                if s.startswith("'") or s.lower().startswith("rem "):
+                    continue
+                if alvo in s.lower():
+                    citacoes.append(f"{c.Name}:{n}")
+        if citacoes:
+            raise ValueError(f"A aba '{nome}' e citada no codigo: {', '.join(citacoes[:10])}.")
+        if not forcar:
+            tem_valor = self.excel.WorksheetFunction.CountA(ws.UsedRange) > 0
+            if tem_valor or ws.Shapes.Count > 0:
+                raise ValueError(f"A aba '{nome}' tem conteudo ({'celulas' if tem_valor else ''}"
+                                 f"{' formas' if ws.Shapes.Count else ''}); use forcar=True.")
+        self._garantir_backup()
+        n_antes = self.wb.Worksheets.Count
+        alertas = self.excel.DisplayAlerts
+        self.excel.DisplayAlerts = False
+        try:
+            ws.Delete()
+        finally:
+            self.excel.DisplayAlerts = alertas
+        if self.wb.Worksheets.Count != n_antes - 1:
+            raise RuntimeError(f"A aba '{nome}' nao foi removida.")
+        print(f"Aba '{nome}' ({codigo}) removida (planilhas {n_antes} -> {n_antes - 1}).")
+        return nome
+
     def adicionar_forma_planilha(self, aba, nome, texto, on_action, left, top,
                                  width, height, modelo, texto_props=None, aba_modelo=None):
         """Cria (ou atualiza) um botao FORMA numa planilha, copiando o estilo
@@ -2365,6 +2426,11 @@ def main(argv=None):
     sp.add_argument("--nome", required=True, help="Nome da aba nova.")
     sp.add_argument("--depois-de", default=None, help="Aba apos a qual inserir (padrao: a ultima).")
 
+    sp = sub.add_parser("remover-aba",
+                        help="Apaga uma planilha (recusa se tiver codigo, for citada no codigo ou tiver conteudo).")
+    sp.add_argument("--aba", required=True, help="Nome da aba ou CodeName.")
+    sp.add_argument("--forcar", action="store_true", help="Apaga mesmo com celulas/formas.")
+
     sp = sub.add_parser("remover", help="Remove um modulo.")
     sp.add_argument("--modulo", required=True)
 
@@ -2423,7 +2489,7 @@ def main(argv=None):
                            "config-controle", "config-form", "corrigir-nomes", "trocar-linha",
                            "substituir-proc", "adicionar-botao-planilha", "remover-bloco",
                            "remover-proc", "adicionar-forma-planilha", "remover-controle",
-                           "adicionar-aba"}
+                           "adicionar-aba", "remover-aba"}
 
     # Comandos que nao salvam abrem o arquivo em somente-leitura: dispensa
     # fechar o workbook antes de rodar e contorna workbooks que recusam a
@@ -2489,6 +2555,8 @@ def main(argv=None):
                                         aba_modelo=args.aba_modelo)
         elif args.comando == "adicionar-aba":
             ed.adicionar_aba(args.nome, depois_de=args.depois_de)
+        elif args.comando == "remover-aba":
+            ed.remover_aba(args.aba, forcar=args.forcar)
         elif args.comando == "remover":
             ed.remover(args.modulo)
         elif args.comando == "ler":
